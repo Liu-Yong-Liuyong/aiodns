@@ -411,3 +411,4 @@ async def test_lifecycle_timer_interval_is_clamped(
 
     mocks.call_later.assert_called_once_with(expected, resolver._timer_cb)
     assert resolver._timer is mocks.call_later.return_value
+
