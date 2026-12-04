@@ -380,3 +380,34 @@ async def test_lifecycle_timer_kept_until_last_socket_closes(
     assert resolver._timer is None
     assert not resolver._read_fds
     assert not resolver._write_fds
+
+
+@pytest.mark.parametrize(
+    ('configured', 'expected'),
+    [
+        (None, 1),
+        (-1, 1),
+        (0, 0.1),
+        (0.5, 0.5),
+        (1, 1),
+        (1.5, 1),
+    ],
+    ids=['none', 'negative', 'zero', 'inside', 'upper_bound', 'above'],
+)
+async def test_lifecycle_timer_interval_is_clamped(
+    resolver_and_loop_mocks: tuple[aiodns.DNSResolver, LoopMocks],
+    configured: float | None,
+    expected: float,
+) -> None:
+    """Boundary values of the configured timeout.
+
+    The timer runs every ``timeout`` seconds, limited to 1 second, and
+    uses 0.1 seconds when the timeout is 0.
+    """
+    resolver, mocks = resolver_and_loop_mocks
+    resolver._timeout = configured
+
+    resolver._start_timer()
+
+    mocks.call_later.assert_called_once_with(expected, resolver._timer_cb)
+    assert resolver._timer is mocks.call_later.return_value
