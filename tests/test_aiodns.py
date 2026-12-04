@@ -2281,5 +2281,86 @@ async def test_query_future_callback_binding(event_thread: bool) -> None:
         await resolver.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'event_thread', [True, False], ids=['event_thread', 'sock_state_cb']
+)
+async def test_gethostbyname_future_callback_binding(
+    event_thread: bool,
+) -> None:
+    """gethostbyname() binds each callback to its own future and host.
+
+    Also checks the deprecation warning and that the address family is
+    passed to the channel.
+    """
+    loop = asyncio.get_running_loop()
+    resolver = aiodns.DNSResolver(loop=loop)
+    resolver._event_thread = event_thread
+
+    callbacks = {}
+
+    def fake_getaddrinfo(
+        host: str,
+        port: int | None,
+        *,
+        family: socket.AddressFamily,
+        callback: Callable[..., None],
+        **kwargs: Any,
+    ) -> None:
+        callbacks[host] = callback
+
+    node = Mock()
+    node.addr = (b'2001:db8::1', 0)
+    addrinfo = Mock(spec=pycares.AddrInfoResult)
+    addrinfo.nodes = [node]
+    addrinfo.cnames = []
+
+    try:
+        with patch.object(resolver, '_channel') as channel:
+            channel.getaddrinfo.side_effect = fake_getaddrinfo
+
+            with pytest.warns(
+                DeprecationWarning,
+                match=r'^gethostbyname\(\) is deprecated, '
+                r'use getaddrinfo\(\) instead$',
+            ) as record:
+                future_a = resolver.gethostbyname('a.example', socket.AF_INET)
+                future_b = resolver.gethostbyname('b.example', socket.AF_INET6)
+
+            assert len(record) == 2
+            channel.getaddrinfo.assert_any_call(
+                'a.example',
+                None,
+                family=socket.AF_INET,
+                callback=unittest.mock.ANY,
+            )
+            channel.getaddrinfo.assert_any_call(
+                'b.example',
+                None,
+                family=socket.AF_INET6,
+                callback=unittest.mock.ANY,
+            )
+
+            # B succeeds first, then A fails
+            callbacks['b.example'](addrinfo, None)
+            callbacks['a.example'](None, aiodns.error.ARES_ENOTFOUND)
+            # Event thread mode only schedules the callbacks
+            assert future_b.done() is not event_thread
+            # Bounded wait: a broken binding must fail here, not hang
+            await asyncio.sleep(0)
+
+            assert future_b.done()
+            assert future_b.result() == AresHostResult(
+                name='b.example', aliases=[], addresses=['2001:db8::1']
+            )
+            assert future_a.done()
+            error = future_a.exception()
+            assert isinstance(error, aiodns.error.DNSError)
+            assert error.args[0] == aiodns.error.ARES_ENOTFOUND
+
+    finally:
+        await resolver.close()
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main(verbosity=2)
