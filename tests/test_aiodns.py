@@ -2362,5 +2362,25 @@ async def test_gethostbyname_future_callback_binding(
         await resolver.close()
 
 
+@pytest.mark.asyncio
+async def test_gethostbyname_routes_sync_ares_error() -> None:
+    """gethostbyname() routes a synchronous AresError to its future.
+
+    Same check as test_wrapped_entry_points_route_sync_ares_error, which
+    does not cover the deprecated gethostbyname() entry point.
+    """
+    async with aiodns.DNSResolver() as resolver:
+        exc = pycares.AresError(
+            aiodns.error.ARES_EBADNAME, 'Misformatted domain name'
+        )
+        with unittest.mock.patch.object(
+            resolver._channel, 'getaddrinfo', side_effect=exc
+        ):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', DeprecationWarning)
+                fut = resolver.gethostbyname('host', socket.AF_INET)
+        await _assert_malformed_name_routes_through_future(fut)
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main(verbosity=2)
