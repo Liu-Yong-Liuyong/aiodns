@@ -2136,5 +2136,28 @@ async def test_wait_for_timeout_then_late_reply() -> None:
         await resolver.close()
 
 
+@pytest.mark.asyncio
+async def test_query_callback_error_details() -> None:
+    """_query_callback keeps both the DNS error code and its message."""
+    resolver = aiodns.DNSResolver(timeout=5.0)
+    fut: asyncio.Future[Any] = asyncio.get_event_loop().create_future()
+
+    resolver._query_callback(
+        fut,
+        pycares.QUERY_TYPE_A,
+        cast(pycares.DNSResult, None),
+        pycares.errno.ARES_ENOTFOUND,
+    )
+
+    error = fut.exception()
+    assert isinstance(error, aiodns.error.DNSError)
+    assert error.args == (
+        pycares.errno.ARES_ENOTFOUND,
+        pycares.errno.strerror(pycares.errno.ARES_ENOTFOUND),
+    )
+
+    resolver._closed = True
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main(verbosity=2)
