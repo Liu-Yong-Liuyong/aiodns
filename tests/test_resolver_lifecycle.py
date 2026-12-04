@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from typing import Any
-from unittest.mock import Mock
+from typing import Any, NamedTuple
+from unittest.mock import Mock, patch
 
 import pycares
 import pytest
@@ -279,3 +279,135 @@ async def test_lifecycle_real_channel_close_ends_pending_queries(
         assert isinstance(fut.exception(), DNSError)
     assert fut_c.cancelled()
     assert loop_errors == []
+
+
+# ---------------------------------------------------------------------------
+# Socket and timer bookkeeping (sock_state_cb fallback mode)
+#
+# When the event thread is not available, c-ares reports every socket it
+# opens or closes through ``_sock_state_cb`` and aiodns has to register the
+# socket with the event loop and run a timer. These tests open and close
+# several sockets, as happens with several pending queries, and check the
+# exact loop calls.
+# ---------------------------------------------------------------------------
+
+
+class LoopMocks(NamedTuple):
+    channel: Mock
+    add_reader: Mock
+    add_writer: Mock
+    remove_reader: Mock
+    remove_writer: Mock
+    call_later: Mock
+
+
+@pytest.fixture
+async def resolver_and_loop_mocks() -> AsyncIterator[
+    tuple[aiodns.DNSResolver, LoopMocks]
+]:
+    """A resolver with a mock channel and mocked event loop methods."""
+    loop = asyncio.get_running_loop()
+    resolver = aiodns.DNSResolver(loop=loop)
+    real_channel = resolver._channel
+    channel = Mock(name='channel')
+    resolver._channel = channel
+    with (
+        patch.object(loop, 'add_reader') as add_reader,
+        patch.object(loop, 'add_writer') as add_writer,
+        patch.object(loop, 'remove_reader') as remove_reader,
+        patch.object(loop, 'remove_writer') as remove_writer,
+        patch.object(loop, 'call_later') as call_later,
+    ):
+        yield (
+            resolver,
+            LoopMocks(
+                channel,
+                add_reader,
+                add_writer,
+                remove_reader,
+                remove_writer,
+                call_later,
+            ),
+        )
+        await resolver.close()
+    real_channel.close()
+
+
+async def test_lifecycle_sockets_registered_with_process_fd(
+    resolver_and_loop_mocks: tuple[aiodns.DNSResolver, LoopMocks],
+) -> None:
+    """Each socket is registered so the loop calls process_fd correctly.
+
+    A readable socket must call ``process_fd(fd, ARES_SOCKET_BAD)`` and a
+    writable socket ``process_fd(ARES_SOCKET_BAD, fd)``.
+    """
+    resolver, mocks = resolver_and_loop_mocks
+
+    resolver._sock_state_cb(5, True, False)
+    resolver._sock_state_cb(6, False, True)
+
+    mocks.add_reader.assert_called_once_with(
+        5, mocks.channel.process_fd, 5, pycares.ARES_SOCKET_BAD
+    )
+    mocks.add_writer.assert_called_once_with(
+        6, mocks.channel.process_fd, pycares.ARES_SOCKET_BAD, 6
+    )
+    assert resolver._read_fds == {5}
+    assert resolver._write_fds == {6}
+    # One timer serves all sockets.
+    mocks.call_later.assert_called_once()
+
+
+async def test_lifecycle_timer_kept_until_last_socket_closes(
+    resolver_and_loop_mocks: tuple[aiodns.DNSResolver, LoopMocks],
+) -> None:
+    """Closing one socket must not stop the timer the others still need."""
+    resolver, mocks = resolver_and_loop_mocks
+    timer = Mock(name='timer')
+    mocks.call_later.return_value = timer
+
+    resolver._sock_state_cb(5, True, False)
+    resolver._sock_state_cb(6, False, True)
+
+    resolver._sock_state_cb(5, False, False)
+    mocks.remove_reader.assert_called_once_with(5)
+    timer.cancel.assert_not_called()
+    assert resolver._timer is mocks.call_later.return_value
+
+    resolver._sock_state_cb(6, False, False)
+    mocks.remove_writer.assert_called_once_with(6)
+    timer.cancel.assert_called_once()
+    assert resolver._timer is None
+    assert not resolver._read_fds
+    assert not resolver._write_fds
+
+
+@pytest.mark.parametrize(
+    ('configured', 'expected'),
+    [
+        (None, 1),
+        (-1, 1),
+        (0, 0.1),
+        (0.5, 0.5),
+        (1, 1),
+        (1.5, 1),
+    ],
+    ids=['none', 'negative', 'zero', 'inside', 'upper_bound', 'above'],
+)
+async def test_lifecycle_timer_interval_is_clamped(
+    resolver_and_loop_mocks: tuple[aiodns.DNSResolver, LoopMocks],
+    configured: float | None,
+    expected: float,
+) -> None:
+    """Boundary values of the configured timeout.
+
+    The timer runs every ``timeout`` seconds, limited to 1 second, and
+    uses 0.1 seconds when the timeout is 0.
+    """
+    resolver, mocks = resolver_and_loop_mocks
+    resolver._timeout = configured
+
+    resolver._start_timer()
+
+    mocks.call_later.assert_called_once_with(expected, resolver._timer_cb)
+    assert resolver._timer is mocks.call_later.return_value
