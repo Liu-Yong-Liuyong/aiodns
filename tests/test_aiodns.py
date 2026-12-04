@@ -2182,5 +2182,43 @@ async def test_gethostbyname_callback_error_details() -> None:
     await resolver.close()
 
 
+@pytest.mark.asyncio
+async def test_gethostbyname_callback_uses_first_cname() -> None:
+    """The canonical name comes from the first CNAME, otherwise the host."""
+    resolver = aiodns.DNSResolver(timeout=5.0)
+    loop = asyncio.get_event_loop()
+
+    node = unittest.mock.MagicMock()
+    node.addr = (b'192.0.2.1', 0)
+    first = unittest.mock.MagicMock()
+    first.name = 'first.example'
+    second = unittest.mock.MagicMock()
+    second.name = 'second.example'
+
+    # Two CNAMEs: the first one is the canonical name
+    with_cnames = unittest.mock.MagicMock(spec=pycares.AddrInfoResult)
+    with_cnames.nodes = [node]
+    with_cnames.cnames = [first, second]
+    fut: asyncio.Future[AresHostResult] = loop.create_future()
+    resolver._gethostbyname_callback(fut, 'alias.example', with_cnames, None)
+    assert fut.result() == AresHostResult(
+        name='first.example', aliases=[], addresses=['192.0.2.1']
+    )
+
+    # No CNAME: fall back to the queried host
+    without_cnames = unittest.mock.MagicMock(spec=pycares.AddrInfoResult)
+    without_cnames.nodes = [node]
+    without_cnames.cnames = []
+    fut2: asyncio.Future[AresHostResult] = loop.create_future()
+    resolver._gethostbyname_callback(
+        fut2, 'alias.example', without_cnames, None
+    )
+    assert fut2.result() == AresHostResult(
+        name='alias.example', aliases=[], addresses=['192.0.2.1']
+    )
+
+    await resolver.close()
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main(verbosity=2)
