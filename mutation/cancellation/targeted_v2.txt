@@ -1,0 +1,54 @@
+]633;E;for m in $(grep timeout ../mutation/cancellation/enhanced_v2.txt | awk -F': ' '{print $1}');269cd05c-de5f-44e4-9afd-a8f9750579cc]633;Caiodns.xǁDNSResolverǁ_query_callback__mutmut_1
+3 failed, 7 passed, 161 deselected in 0.54s
+aiodns.xǁDNSResolverǁ_query_callback__mutmut_2
+3 failed, 7 passed, 161 deselected in 0.35s
+aiodns.xǁDNSResolverǁ_query_callback__mutmut_7
+3 failed, 7 passed, 161 deselected in 0.36s
+aiodns.xǁDNSResolverǁ_get_query_future_callback__mutmut_4
+1 failed, 9 passed, 161 deselected in 0.12s
+aiodns.xǁDNSResolverǁ_get_query_future_callback__mutmut_5
+1 failed, 9 passed, 161 deselected in 0.11s
+aiodns.xǁDNSResolverǁ_get_query_future_callback__mutmut_7
+aiodns.error.DNSError: (4, 'Domain name not found')
+aiodns.xǁDNSResolverǁ_get_query_future_callback__mutmut_8
+1 failed, 9 passed, 161 deselected in 0.10s
+aiodns.xǁDNSResolverǁ_get_query_future_callback__mutmut_9
+1 failed, 9 passed, 161 deselected in 0.10s
+aiodns.xǁDNSResolverǁ_get_query_future_callback__mutmut_10
+1 failed, 9 passed, 161 deselected in 0.09s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_1
+4 failed, 6 passed, 161 deselected in 0.45s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_2
+3 failed, 7 passed, 161 deselected in 0.34s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_7
+3 failed, 7 passed, 161 deselected in 0.33s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_8
+3 failed, 7 passed, 161 deselected in 0.34s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_10
+3 failed, 7 passed, 161 deselected in 0.36s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_14
+1 failed, 9 passed, 161 deselected in 0.10s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_19
+3 failed, 7 passed, 161 deselected in 0.32s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_20
+3 failed, 7 passed, 161 deselected in 0.32s
+aiodns.xǁDNSResolverǁ_gethostbyname_callback__mutmut_21
+3 failed, 7 passed, 161 deselected in 0.32s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_13
+1 failed, 9 passed, 161 deselected in 0.09s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_14
+1 failed, 9 passed, 161 deselected in 0.09s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_16
+aiodns.error.DNSError: (4, 'Domain name not found')
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_17
+1 failed, 9 passed, 161 deselected in 0.10s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_18
+1 failed, 9 passed, 161 deselected in 0.09s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_19
+1 failed, 9 passed, 161 deselected in 0.12s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_22
+1 failed, 9 passed, 161 deselected in 0.20s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_25
+1 failed, 9 passed, 161 deselected in 0.11s
+aiodns.xǁDNSResolverǁgethostbyname__mutmut_26
+1 failed, 9 passed, 161 deselected in 0.11s
