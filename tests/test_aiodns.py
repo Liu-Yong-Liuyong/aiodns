@@ -2220,5 +2220,66 @@ async def test_gethostbyname_callback_uses_first_cname() -> None:
     await resolver.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'event_thread', [True, False], ids=['event_thread', 'sock_state_cb']
+)
+async def test_query_future_callback_binding(event_thread: bool) -> None:
+    """query() binds each callback to its own future and query type.
+
+    Covers both paths of _get_query_future_callback(): the callback is
+    scheduled with loop.call_soon_threadsafe (event thread mode) or
+    called directly (sock_state_cb fallback mode).
+    """
+    loop = asyncio.get_running_loop()
+    resolver = aiodns.DNSResolver(loop=loop)
+    resolver._event_thread = event_thread
+
+    callbacks = {}
+
+    def fake_query(
+        host: str,
+        qtype: int,
+        *,
+        callback: Callable[..., None],
+        **kwargs: Any,
+    ) -> None:
+        callbacks[host] = callback
+
+    record = Mock()
+    record.type = pycares.QUERY_TYPE_A
+    record.ttl = 300
+    record.data.addr = '192.0.2.2'
+    dns_result = Mock(spec=pycares.DNSResult)
+    dns_result.answer = [record]
+
+    try:
+        with patch.object(resolver, '_channel') as channel:
+            channel.query.side_effect = fake_query
+
+            future_a = resolver.query('a.example', 'A')
+            future_b = resolver.query('b.example', 'A')
+
+            # B succeeds first, then A fails
+            callbacks['b.example'](dns_result, None)
+            callbacks['a.example'](None, aiodns.error.ARES_ENOTFOUND)
+            # Event thread mode only schedules the callbacks
+            assert future_b.done() is not event_thread
+            # Bounded wait: a broken binding must fail here, not hang
+            await asyncio.sleep(0)
+
+            assert future_b.done()
+            assert future_b.result() == [
+                AresQueryAResult(host='192.0.2.2', ttl=300)
+            ]
+            assert future_a.done()
+            error = future_a.exception()
+            assert isinstance(error, aiodns.error.DNSError)
+            assert error.args[0] == aiodns.error.ARES_ENOTFOUND
+
+    finally:
+        await resolver.close()
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main(verbosity=2)
