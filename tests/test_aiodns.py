@@ -2136,5 +2136,251 @@ async def test_wait_for_timeout_then_late_reply() -> None:
         await resolver.close()
 
 
+@pytest.mark.asyncio
+async def test_query_callback_error_details() -> None:
+    """_query_callback keeps both the DNS error code and its message."""
+    resolver = aiodns.DNSResolver(timeout=5.0)
+    fut: asyncio.Future[Any] = asyncio.get_event_loop().create_future()
+
+    resolver._query_callback(
+        fut,
+        pycares.QUERY_TYPE_A,
+        cast(pycares.DNSResult, None),
+        pycares.errno.ARES_ENOTFOUND,
+    )
+
+    error = fut.exception()
+    assert isinstance(error, aiodns.error.DNSError)
+    assert error.args == (
+        pycares.errno.ARES_ENOTFOUND,
+        pycares.errno.strerror(pycares.errno.ARES_ENOTFOUND),
+    )
+
+    resolver._closed = True
+
+
+@pytest.mark.asyncio
+async def test_gethostbyname_callback_error_details() -> None:
+    """_gethostbyname_callback keeps both the DNS error code and its
+    message."""
+    resolver = aiodns.DNSResolver(timeout=5.0)
+    fut: asyncio.Future[AresHostResult] = (
+        asyncio.get_event_loop().create_future()
+    )
+
+    resolver._gethostbyname_callback(
+        fut, 'example.com', None, pycares.errno.ARES_ENOTFOUND
+    )
+
+    error = fut.exception()
+    assert isinstance(error, aiodns.error.DNSError)
+    assert error.args == (
+        pycares.errno.ARES_ENOTFOUND,
+        pycares.errno.strerror(pycares.errno.ARES_ENOTFOUND),
+    )
+
+    await resolver.close()
+
+
+@pytest.mark.asyncio
+async def test_gethostbyname_callback_uses_first_cname() -> None:
+    """The canonical name comes from the first CNAME, otherwise the host."""
+    resolver = aiodns.DNSResolver(timeout=5.0)
+    loop = asyncio.get_event_loop()
+
+    node = unittest.mock.MagicMock()
+    node.addr = (b'192.0.2.1', 0)
+    first = unittest.mock.MagicMock()
+    first.name = 'first.example'
+    second = unittest.mock.MagicMock()
+    second.name = 'second.example'
+
+    # Two CNAMEs: the first one is the canonical name
+    with_cnames = unittest.mock.MagicMock(spec=pycares.AddrInfoResult)
+    with_cnames.nodes = [node]
+    with_cnames.cnames = [first, second]
+    fut: asyncio.Future[AresHostResult] = loop.create_future()
+    resolver._gethostbyname_callback(fut, 'alias.example', with_cnames, None)
+    assert fut.result() == AresHostResult(
+        name='first.example', aliases=[], addresses=['192.0.2.1']
+    )
+
+    # No CNAME: fall back to the queried host
+    without_cnames = unittest.mock.MagicMock(spec=pycares.AddrInfoResult)
+    without_cnames.nodes = [node]
+    without_cnames.cnames = []
+    fut2: asyncio.Future[AresHostResult] = loop.create_future()
+    resolver._gethostbyname_callback(
+        fut2, 'alias.example', without_cnames, None
+    )
+    assert fut2.result() == AresHostResult(
+        name='alias.example', aliases=[], addresses=['192.0.2.1']
+    )
+
+    await resolver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'event_thread', [True, False], ids=['event_thread', 'sock_state_cb']
+)
+async def test_query_future_callback_binding(event_thread: bool) -> None:
+    """query() binds each callback to its own future and query type.
+
+    Covers both paths of _get_query_future_callback(): the callback is
+    scheduled with loop.call_soon_threadsafe (event thread mode) or
+    called directly (sock_state_cb fallback mode).
+    """
+    loop = asyncio.get_running_loop()
+    resolver = aiodns.DNSResolver(loop=loop)
+    resolver._event_thread = event_thread
+
+    callbacks = {}
+
+    def fake_query(
+        host: str,
+        qtype: int,
+        *,
+        callback: Callable[..., None],
+        **kwargs: Any,
+    ) -> None:
+        callbacks[host] = callback
+
+    record = Mock()
+    record.type = pycares.QUERY_TYPE_A
+    record.ttl = 300
+    record.data.addr = '192.0.2.2'
+    dns_result = Mock(spec=pycares.DNSResult)
+    dns_result.answer = [record]
+
+    try:
+        with patch.object(resolver, '_channel') as channel:
+            channel.query.side_effect = fake_query
+
+            future_a = resolver.query('a.example', 'A')
+            future_b = resolver.query('b.example', 'A')
+
+            # B succeeds first, then A fails
+            callbacks['b.example'](dns_result, None)
+            callbacks['a.example'](None, aiodns.error.ARES_ENOTFOUND)
+            # Event thread mode only schedules the callbacks
+            assert future_b.done() is not event_thread
+            # Bounded wait: a broken binding must fail here, not hang
+            await asyncio.sleep(0)
+
+            assert future_b.done()
+            assert future_b.result() == [
+                AresQueryAResult(host='192.0.2.2', ttl=300)
+            ]
+            assert future_a.done()
+            error = future_a.exception()
+            assert isinstance(error, aiodns.error.DNSError)
+            assert error.args[0] == aiodns.error.ARES_ENOTFOUND
+
+    finally:
+        await resolver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'event_thread', [True, False], ids=['event_thread', 'sock_state_cb']
+)
+async def test_gethostbyname_future_callback_binding(
+    event_thread: bool,
+) -> None:
+    """gethostbyname() binds each callback to its own future and host.
+
+    Also checks the deprecation warning and that the address family is
+    passed to the channel.
+    """
+    loop = asyncio.get_running_loop()
+    resolver = aiodns.DNSResolver(loop=loop)
+    resolver._event_thread = event_thread
+
+    callbacks = {}
+
+    def fake_getaddrinfo(
+        host: str,
+        port: int | None,
+        *,
+        family: socket.AddressFamily,
+        callback: Callable[..., None],
+        **kwargs: Any,
+    ) -> None:
+        callbacks[host] = callback
+
+    node = Mock()
+    node.addr = (b'2001:db8::1', 0)
+    addrinfo = Mock(spec=pycares.AddrInfoResult)
+    addrinfo.nodes = [node]
+    addrinfo.cnames = []
+
+    try:
+        with patch.object(resolver, '_channel') as channel:
+            channel.getaddrinfo.side_effect = fake_getaddrinfo
+
+            with pytest.warns(
+                DeprecationWarning,
+                match=r'^gethostbyname\(\) is deprecated, '
+                r'use getaddrinfo\(\) instead$',
+            ) as record:
+                future_a = resolver.gethostbyname('a.example', socket.AF_INET)
+                future_b = resolver.gethostbyname('b.example', socket.AF_INET6)
+
+            assert len(record) == 2
+            channel.getaddrinfo.assert_any_call(
+                'a.example',
+                None,
+                family=socket.AF_INET,
+                callback=unittest.mock.ANY,
+            )
+            channel.getaddrinfo.assert_any_call(
+                'b.example',
+                None,
+                family=socket.AF_INET6,
+                callback=unittest.mock.ANY,
+            )
+
+            # B succeeds first, then A fails
+            callbacks['b.example'](addrinfo, None)
+            callbacks['a.example'](None, aiodns.error.ARES_ENOTFOUND)
+            # Event thread mode only schedules the callbacks
+            assert future_b.done() is not event_thread
+            # Bounded wait: a broken binding must fail here, not hang
+            await asyncio.sleep(0)
+
+            assert future_b.done()
+            assert future_b.result() == AresHostResult(
+                name='b.example', aliases=[], addresses=['2001:db8::1']
+            )
+            assert future_a.done()
+            error = future_a.exception()
+            assert isinstance(error, aiodns.error.DNSError)
+            assert error.args[0] == aiodns.error.ARES_ENOTFOUND
+
+    finally:
+        await resolver.close()
+
+
+@pytest.mark.asyncio
+async def test_gethostbyname_routes_sync_ares_error() -> None:
+    """gethostbyname() routes a synchronous AresError to its future.
+
+    Same check as test_wrapped_entry_points_route_sync_ares_error, which
+    does not cover the deprecated gethostbyname() entry point.
+    """
+    async with aiodns.DNSResolver() as resolver:
+        exc = pycares.AresError(
+            aiodns.error.ARES_EBADNAME, 'Misformatted domain name'
+        )
+        with unittest.mock.patch.object(
+            resolver._channel, 'getaddrinfo', side_effect=exc
+        ):
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', DeprecationWarning)
+                fut = resolver.gethostbyname('host', socket.AF_INET)
+        await _assert_malformed_name_routes_through_future(fut)
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main(verbosity=2)
